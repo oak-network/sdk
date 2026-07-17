@@ -224,6 +224,8 @@ const unwatch = gp.events.watchPlatformEnlisted((logs) => { /* ... */ });
 
 ### Available Entities
 
+<!-- BEGIN AUTOGEN:entities-table (edit src/scripts/contract-map.ts, then run pnpm readme:update) -->
+
 | Entity | Factory method | Description | Docs |
 | --- | --- | --- | --- |
 | **GlobalParams** | `oak.globalParams(addr)` | Protocol-wide config: platforms, fees, currencies, registry | [Docs](https://oaknetwork.org/docs/contracts-sdk/global-params) |
@@ -231,9 +233,11 @@ const unwatch = gp.events.watchPlatformEnlisted((logs) => { /* ... */ });
 | **CampaignInfo** | `oak.campaignInfo(addr)` | Per-campaign state: deadlines, goals, funding progress | [Docs](https://oaknetwork.org/docs/contracts-sdk/campaign-info) |
 | **TreasuryFactory** | `oak.treasuryFactory(addr)` | Deploys and manages treasury implementations | [Docs](https://oaknetwork.org/docs/contracts-sdk/treasury-factory) |
 | **PaymentTreasury** | `oak.paymentTreasury(addr)` | Fiat-style payments, confirmations, refunds, withdrawals | [Docs](https://oaknetwork.org/docs/contracts-sdk/payment-treasury) |
-| **AllOrNothing** | `oak.allOrNothingTreasury(addr)` | Crowdfunding treasury — funds released only if goal is met | [Docs](https://oaknetwork.org/docs/contracts-sdk/all-or-nothing) |
-| **KeepWhatsRaised** | `oak.keepWhatsRaisedTreasury(addr)` | Crowdfunding treasury — creator keeps all funds raised | [Docs](https://oaknetwork.org/docs/contracts-sdk/keep-whats-raised) |
+| **AllOrNothing** | `oak.allOrNothingTreasury(addr)` | Crowdfunding treasury - funds released only if goal is met | [Docs](https://oaknetwork.org/docs/contracts-sdk/all-or-nothing) |
+| **KeepWhatsRaised** | `oak.keepWhatsRaisedTreasury(addr)` | Crowdfunding treasury - creator keeps all funds raised | [Docs](https://oaknetwork.org/docs/contracts-sdk/keep-whats-raised) |
 | **ItemRegistry** | `oak.itemRegistry(addr)` | Manages purchasable items with metadata | [Docs](https://oaknetwork.org/docs/contracts-sdk/item-registry) |
+
+<!-- END AUTOGEN:entities-table -->
 
 > `paymentTreasury()` supports both **PaymentTreasury** and **TimeConstrainedPaymentTreasury** variants — same ABI, same SDK interface.
 

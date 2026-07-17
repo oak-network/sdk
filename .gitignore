@@ -112,3 +112,5 @@ test-sdk.ts
 
 .specstory
 .specstory/** */
+# Crowdsplit checkout used by scripts/sync-crowdsplit.mjs in CI
+.sync-tmp/

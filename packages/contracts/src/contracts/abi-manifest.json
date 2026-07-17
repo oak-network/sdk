@@ -1,0 +1,15 @@
+{
+  "contractsRepo": "oak-network/contracts",
+  "tag": "sdk-baseline",
+  "sha": "",
+  "contracts": {
+    "AllOrNothing": "f4643b3f39e03f4c080e184e89dfc4a7c540f031b327391701513f3fab9fdb79",
+    "CampaignInfo": "2fb2731557455933d9ad4b4c46e597d47244791cc1cb20f92bf3c09abb400544",
+    "CampaignInfoFactory": "87ca40befd1d9e64f04ebd5d61a218454c6f0fcc2ecdc6466e1b9970f93d62f8",
+    "GlobalParams": "2900ce34e7482d60ca98ad3630c383345b086dd04824d30470ecfbd950ba94fa",
+    "ItemRegistry": "7621a2609ce9d5c95566eccc8e0f3e7ead3a7045062dbfa4dc6da5b38a987d36",
+    "KeepWhatsRaised": "db570918ea3d31983b595fec887c2019ebc7b22a6488dc56b0bfd08108d0a6e7",
+    "PaymentTreasury": "2d612dee28fb4290ec801b3b54787c5e2f917801d51e67150b8875f6c600c5e2",
+    "TreasuryFactory": "e895755be96f99b2385c47ff67b63d09b8384f7d7bd10814ecb63ede97be4f7d"
+  }
+}

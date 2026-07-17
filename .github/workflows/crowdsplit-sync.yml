@@ -1,0 +1,197 @@
+# Crowdsplit API Sync
+#
+# Fired by oak-network/crowdsplit on every stable release tag (see its
+# notify-docs-spec-update.yml → repository_dispatch: crowdsplit-released), or
+# manually via workflow_dispatch with an existing stable tag.
+#
+# Checks out crowdsplit at the tag, bundles the OpenAPI spec, snapshots it into
+# packages/payments/openapi/, regenerates the internal generated-types layer,
+# and opens a human-reviewed PR against develop with an endpoint-level diff.
+# Re-runs for the same tag converge on the same sync/crowdsplit-<tag> PR;
+# releases with no spec change are green no-ops.
+#
+# Secrets:
+#   CROWDSPLIT_READ_TOKEN - fine-grained PAT, Contents: read on
+#     oak-network/crowdsplit only (the repo is private).
+#   SDK_BOT_TOKEN - fine-grained PAT scoped to this repo (Contents r/w +
+#     Pull requests r/w). A PAT (not GITHUB_TOKEN) is required so the created
+#     PR triggers the CI workflow. Rotate both before expiry (max 1 year).
+name: Crowdsplit API Sync
+
+on:
+  repository_dispatch:
+    types: [crowdsplit-released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Crowdsplit stable tag (vX.Y.Z)"
+        required: true
+
+# contents stays read-only for GITHUB_TOKEN: the sync branch is pushed with
+# the SDK_BOT_TOKEN PAT, not the workflow token.
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: crowdsplit-sync # serialize; a re-dispatch queues behind
+  cancel-in-progress: false
+
+env:
+  OASDIFF_VERSION: v1.23.0
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Dispatch payloads are untrusted input - validate before any use in shell.
+      - name: Resolve and validate inputs
+        id: meta
+        env:
+          PAYLOAD_TAG: ${{ github.event.client_payload.tag }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          TAG="${PAYLOAD_TAG:-$INPUT_TAG}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: tag '$TAG' does not match stable release pattern vX.Y.Z" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout develop
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: develop
+          persist-credentials: false
+
+      - name: Checkout crowdsplit at ${{ steps.meta.outputs.tag }}
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          repository: oak-network/crowdsplit
+          ref: ${{ steps.meta.outputs.tag }}
+          token: ${{ secrets.CROWDSPLIT_READ_TOKEN }}
+          path: .sync-tmp/crowdsplit
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20 # openapi-typescript@7 requires >=20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install oasdiff
+        run: |
+          curl -fsSL "https://github.com/oasdiff/oasdiff/releases/download/${OASDIFF_VERSION}/oasdiff_$(echo "$OASDIFF_VERSION" | tr -d v)_linux_amd64.tar.gz" \
+            -o "$RUNNER_TEMP/oasdiff.tar.gz"
+          tar -xzf "$RUNNER_TEMP/oasdiff.tar.gz" -C "$RUNNER_TEMP" oasdiff
+          install -m 0755 "$RUNNER_TEMP/oasdiff" /usr/local/bin/oasdiff
+          oasdiff --version
+
+      - name: Run sync
+        id: sync
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          # Resolve the commit from the tag checkout itself; dispatch payloads
+          # carry no sha (annotated tags make github.sha unreliable upstream).
+          SHA=$(git -C .sync-tmp/crowdsplit rev-parse HEAD)
+          node scripts/sync-crowdsplit.mjs --crowdsplit-dir .sync-tmp/crowdsplit --tag "$TAG" --sha "$SHA"
+
+      # The add-paths allowlist on the PR step already keeps the crowdsplit
+      # checkout out of the commit; removing it here is a second guard.
+      - name: Remove crowdsplit checkout
+        run: rm -rf .sync-tmp
+
+      - name: Upload full API changelog
+        if: steps.sync.outputs.changed == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: api-changelog-${{ steps.meta.outputs.tag }}
+          path: ${{ steps.sync.outputs.changelog_path }}
+          retention-days: 90
+
+      - name: Create or update sync PR
+        if: steps.sync.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        with:
+          token: ${{ secrets.SDK_BOT_TOKEN }}
+          branch: sync/crowdsplit-${{ steps.meta.outputs.tag }}
+          base: develop
+          delete-branch: true
+          add-paths: |
+            packages/payments/openapi/**
+            packages/payments/src/generated/**
+            .changeset/crowdsplit-sync-*.md
+          commit-message: "chore(payments): sync API spec + generated types from crowdsplit ${{ steps.meta.outputs.tag }}"
+          title: "[API Sync] Crowdsplit ${{ steps.meta.outputs.tag }}"
+          labels: ${{ steps.sync.outputs.breaking == 'true' && 'api-sync, crowdsplit, breaking-api-change' || 'api-sync, crowdsplit' }}
+          body-path: ${{ steps.sync.outputs.body_path }}
+
+      - name: No changes
+        if: steps.sync.outputs.changed != 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: echo "Spec unchanged at $TAG, no PR needed." >> "$GITHUB_STEP_SUMMARY"
+
+  on-failure:
+    needs: sync
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update api-sync issue
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        with:
+          script: |
+            // TAG may be a raw, unvalidated dispatch payload here (the sync job
+            // can fail at validation), so sanitize before using it in the issue.
+            const tag = (process.env.TAG || '').replace(/[^\w.\-]/g, '').slice(0, 64) || 'unknown';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const title = `Crowdsplit sync failed for ${tag}`;
+            const body = [
+              `The Crowdsplit API Sync workflow failed for \`${tag}\`.`,
+              '',
+              `**Run:** ${runUrl}`,
+              '',
+              'Common causes: an expired `CROWDSPLIT_READ_TOKEN` (checkout step), a spec',
+              'bundling failure at the tag, or an expired `SDK_BOT_TOKEN` (PR step).',
+              'Fix the cause, then re-run via workflow_dispatch with the tag.',
+            ].join('\n');
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'api-sync',
+              state: 'open',
+              per_page: 10,
+            });
+            const match = existing.data.find(i => !i.pull_request && i.title === title);
+            if (match) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: match.number,
+                body: `Failed again: ${runUrl}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['api-sync'],
+              });
+            }
