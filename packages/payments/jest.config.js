@@ -15,6 +15,7 @@ module.exports = {
     "src/**/*.{ts,tsx}",
     "!src/**/*.d.ts",
     "!src/**/index.ts",
+    "!src/generated/**",
   ],
   coverageThreshold: {
     global: {

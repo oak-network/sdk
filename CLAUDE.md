@@ -879,6 +879,24 @@ export function verifyWebhookSignature(
 
 ---
 
+## Generated Artifacts & Sync Pipelines
+
+Release-triggered workflows keep source-derived artifacts in sync with the
+upstream repos. **Never hand-edit these files** - CI rejects drift:
+
+| Artifact | Source of truth | Regenerate with |
+| --- | --- | --- |
+| `packages/contracts/src/contracts/*/abi.ts` + `abi-manifest.json` | oak-network/contracts release ABI bundle | `pnpm --filter @oaknetwork/contracts-sdk abis:generate --bundle <dir>` |
+| `packages/contracts` README "Available Entities" table (between AUTOGEN markers) | `packages/contracts/src/scripts/contract-map.ts` | `pnpm --filter @oaknetwork/contracts-sdk readme:update` |
+| `packages/payments/openapi/openapi.bundled.yaml` + `.sync-meta.json` + `src/generated/api.ts` | Crowdsplit OpenAPI spec at a stable release tag | `node scripts/sync-crowdsplit.mjs --crowdsplit-dir <checkout> --tag vX.Y.Z` |
+
+- `packages/payments/src/generated/` is **internal-only** - not exported from
+  the package. Services migrate to these types progressively.
+- Sync PRs are opened automatically by `contracts-sync.yml` /
+  `crowdsplit-sync.yml` on upstream releases and are always human-reviewed.
+- To onboard a new contract: add a `contract-map.ts` entry, regenerate, then
+  build the entity layer + tests.
+
 ## CI/CD Requirements
 
 ### CI Workflow

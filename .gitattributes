@@ -1,0 +1,5 @@
+# Generated files — collapsed by default in PR review (still expandable).
+packages/payments/src/generated/** linguist-generated=true
+packages/payments/openapi/openapi.bundled.yaml linguist-generated=true
+packages/contracts/src/contracts/*/abi.ts linguist-generated=true
+packages/contracts/src/contracts/abi-manifest.json linguist-generated=true
