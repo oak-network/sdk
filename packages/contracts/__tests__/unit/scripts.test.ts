@@ -42,14 +42,19 @@ const SAMPLE_ABI: AbiItem[] = [
   },
 ];
 
-const REGISTRY_SOL = `
+/** Builds a DataRegistryKeys.sol fixture, optionally with extra constant lines appended. */
+function registrySolWith(extraConstants = ""): string {
+  return `
 library DataRegistryKeys {
     bytes32 public constant BUFFER_TIME = keccak256("bufferTime");
     bytes32 public constant MAX_PAYMENT_EXPIRATION = keccak256("maxPaymentExpiration");
     bytes32 public constant CAMPAIGN_LAUNCH_BUFFER = keccak256("campaignLaunchBuffer");
     bytes32 public constant MINIMUM_CAMPAIGN_DURATION = keccak256("minimumCampaignDuration");
-}
+${extraConstants}}
 `;
+}
+
+const REGISTRY_SOL = registrySolWith();
 
 /** Writes a minimal but complete release bundle covering every mapped contract. */
 function writeFixtureBundle(
@@ -126,10 +131,7 @@ describe("check-registry-keys", () => {
   });
 
   it("reports keys present upstream but missing from the SDK", () => {
-    const withExtra = REGISTRY_SOL.replace(
-      "}",
-      '    bytes32 public constant NEW_KEY = keccak256("newKey");\n}',
-    );
+    const withExtra = registrySolWith('    bytes32 public constant NEW_KEY = keccak256("newKey");\n');
     const drift = checkRegistryKeys(withExtra);
     expect(drift).toHaveLength(1);
     expect(drift[0].key).toBe("NEW_KEY");
@@ -294,7 +296,7 @@ describe("generateAbis", () => {
 
   it("surfaces registry drift from the bundled DataRegistryKeys.sol", async () => {
     writeFixtureBundle(bundleDir, {
-      registrySol: REGISTRY_SOL.replace("}", '    bytes32 public constant EXTRA = keccak256("extra");\n}'),
+      registrySol: registrySolWith('    bytes32 public constant EXTRA = keccak256("extra");\n'),
     });
     const report = await generateAbis({ bundleDir, packageRoot });
     expect(report.registryDrift).toHaveLength(1);
