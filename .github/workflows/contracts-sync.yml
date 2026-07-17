@@ -1,0 +1,282 @@
+# Contracts Sync
+#
+# Fired by oak-network/contracts on every stable GitHub Release (see its
+# release.yml → repository_dispatch: contracts-release-published), or manually
+# via workflow_dispatch with an existing release tag.
+#
+# Downloads the release's deterministic ABI bundle, verifies its checksum
+# against the dispatch payload, regenerates the vendored ABI modules +
+# manifest + README table, and opens a human-reviewed PR against develop.
+# Re-runs for the same tag converge on the same sync/contracts-<tag> PR.
+#
+# Secrets:
+#   SDK_BOT_TOKEN - fine-grained PAT scoped to this repo (Contents r/w +
+#     Pull requests r/w). A PAT (not GITHUB_TOKEN) is required so the created
+#     PR triggers the CI workflow. Rotate before expiry (max 1 year).
+name: Contracts Sync
+
+on:
+  repository_dispatch:
+    types: [contracts-release-published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "contracts release tag (e.g. v1.1.0)"
+        required: true
+
+# contents stays read-only for GITHUB_TOKEN: the sync branch is pushed with
+# the SDK_BOT_TOKEN PAT, not the workflow token.
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: contracts-sync-${{ github.event.client_payload.tag || inputs.tag }}
+  cancel-in-progress: true
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Dispatch payloads are untrusted input - validate before any use in shell.
+      - name: Resolve and validate inputs
+        id: meta
+        env:
+          PAYLOAD_TAG: ${{ github.event.client_payload.tag }}
+          INPUT_TAG: ${{ inputs.tag }}
+          PAYLOAD_SHA: ${{ github.event.client_payload.sha }}
+          PAYLOAD_PREVIOUS_TAG: ${{ github.event.client_payload.previous_tag }}
+          PAYLOAD_BUNDLE_SHA256: ${{ github.event.client_payload.bundle_sha256 }}
+        run: |
+          TAG="${PAYLOAD_TAG:-$INPUT_TAG}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "error: tag '$TAG' does not match vMAJOR.MINOR.PATCH[-prerelease]" >&2
+            exit 1
+          fi
+          if [[ -n "$PAYLOAD_SHA" && ! "$PAYLOAD_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "error: payload sha is not a 40-char hex sha" >&2
+            exit 1
+          fi
+          if [[ -n "$PAYLOAD_PREVIOUS_TAG" && ! "$PAYLOAD_PREVIOUS_TAG" =~ ^v[0-9A-Za-z.-]+$ ]]; then
+            echo "error: payload previous_tag is malformed" >&2
+            exit 1
+          fi
+          if [[ -n "$PAYLOAD_BUNDLE_SHA256" && ! "$PAYLOAD_BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "error: payload bundle_sha256 is not a sha256 hex digest" >&2
+            exit 1
+          fi
+          {
+            echo "tag=$TAG"
+            echo "sha=$PAYLOAD_SHA"
+            echo "previous_tag=$PAYLOAD_PREVIOUS_TAG"
+            echo "bundle_sha256=$PAYLOAD_BUNDLE_SHA256"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout develop
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: develop
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@7088e561eb65bb68695d245aa206f005ef30921d # v4.1.0
+        with:
+          run_install: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 20
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download and verify ABI bundle
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }} # contracts repo is public
+          TAG: ${{ steps.meta.outputs.tag }}
+          EXPECTED_SHA256: ${{ steps.meta.outputs.bundle_sha256 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/bundle-dl" "$RUNNER_TEMP/bundle"
+          gh release download "$TAG" -R oak-network/contracts \
+            -p "abis-$TAG.tar.gz" -p SHA256SUMS -D "$RUNNER_TEMP/bundle-dl"
+          cd "$RUNNER_TEMP/bundle-dl"
+          # Payload checksum (when dispatched) pins the exact bundle that was
+          # built for the release - a re-uploaded asset fails here.
+          if [[ -n "$EXPECTED_SHA256" ]]; then
+            echo "$EXPECTED_SHA256  abis-$TAG.tar.gz" | sha256sum -c -
+          fi
+          # --ignore-missing keeps this robust if SHA256SUMS ever lists assets
+          # beyond the two downloaded here; the grep guards against a SHA256SUMS
+          # that no longer covers the bundle at all.
+          grep -q "abis-$TAG.tar.gz" SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          tar -xzf "abis-$TAG.tar.gz" -C "$RUNNER_TEMP/bundle"
+
+      - name: Cross-check bundle metadata
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          EXPECTED_SHA: ${{ steps.meta.outputs.sha }}
+        run: |
+          BUNDLE_TAG=$(jq -r .tag "$RUNNER_TEMP/bundle/metadata.json")
+          BUNDLE_SHA=$(jq -r .sha "$RUNNER_TEMP/bundle/metadata.json")
+          if [[ "$BUNDLE_TAG" != "$TAG" ]]; then
+            echo "error: bundle metadata tag '$BUNDLE_TAG' != requested tag '$TAG'" >&2
+            exit 1
+          fi
+          if [[ -n "$EXPECTED_SHA" && "$BUNDLE_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "error: bundle metadata sha '$BUNDLE_SHA' != dispatched sha '$EXPECTED_SHA'" >&2
+            exit 1
+          fi
+
+      - name: Regenerate ABI modules
+        run: pnpm --filter @oaknetwork/contracts-sdk abis:generate --bundle "$RUNNER_TEMP/bundle" --report "$RUNNER_TEMP/sync-report.md"
+
+      - name: Detect changes
+        id: diff
+        run: |
+          if git status --porcelain -- packages/contracts | grep -q .; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "ABIs already in sync with ${{ steps.meta.outputs.tag }}, no PR needed." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Write changeset
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          SLUG=$(echo "$TAG" | tr '.' '-')
+          cat > ".changeset/contracts-sync-$SLUG.md" <<EOF
+          ---
+          "@oaknetwork/contracts-sdk": minor
+          ---
+
+          Sync contract ABIs with oak-network/contracts $TAG
+          EOF
+
+      # Non-fatal on purpose: a breaking ABI change should still open the PR
+      # (with red CI) so the reviewer sees the diff and fixes the entity layer
+      # on the sync branch. ts-jest in PR CI is the authoritative type gate.
+      - name: Typecheck against regenerated ABIs
+        id: typecheck
+        if: steps.diff.outputs.changed == 'true'
+        continue-on-error: true
+        run: pnpm --filter @oaknetwork/contracts-sdk exec tsc -p tsconfig.json --noEmit
+
+      - name: Assemble PR body
+        if: steps.diff.outputs.changed == 'true'
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHA: ${{ steps.meta.outputs.sha }}
+          PREVIOUS_TAG: ${{ steps.meta.outputs.previous_tag }}
+          BUNDLE_SHA256: ${{ steps.meta.outputs.bundle_sha256 }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck.outcome }}
+        run: |
+          {
+            echo "Automated sync of contract ABIs from [oak-network/contracts \`$TAG\`](https://github.com/oak-network/contracts/releases/tag/$TAG)."
+            echo ""
+            if [[ -n "$SHA" ]]; then
+              echo "**Source commit:** [\`${SHA:0:7}\`](https://github.com/oak-network/contracts/commit/$SHA)"
+            fi
+            if [[ -n "$PREVIOUS_TAG" ]]; then
+              echo "**Compare:** https://github.com/oak-network/contracts/compare/$PREVIOUS_TAG...$TAG"
+            fi
+            if [[ -n "$BUNDLE_SHA256" ]]; then
+              echo "**Bundle sha256:** \`$BUNDLE_SHA256\` (verified)"
+            fi
+            echo ""
+            if [[ "$TYPECHECK_OUTCOME" == "failure" ]]; then
+              echo "> [!WARNING]"
+              echo "> The SDK does **not typecheck** against these ABIs: the entity layer"
+              echo "> (reads/writes/simulate/events) references changed or removed contract members."
+              echo "> Update the affected entities on this branch before merging."
+              echo ""
+            fi
+            cat "$RUNNER_TEMP/sync-report.md"
+            echo ""
+            echo "### Reviewer checklist"
+            echo ""
+            echo "- [ ] ABI diff reviewed against the contracts release notes"
+            echo "- [ ] Changeset escalated to \`major\` if functions were removed/renamed (defaults to \`minor\`)"
+            echo "- [ ] Entity wrappers (reads/writes/simulate/events) updated for new or changed functions"
+            echo "- [ ] README table + docs pages still accurate for changed entities"
+            echo ""
+            echo "_Auto-generated by the Contracts Sync workflow ([run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}))._"
+          } > "$RUNNER_TEMP/pr-body.md"
+
+      - name: Create or update sync PR
+        if: steps.diff.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@271a8d0340265f705b14b6d32b9829c1cb33d45e # v7.0.8
+        with:
+          token: ${{ secrets.SDK_BOT_TOKEN }}
+          branch: sync/contracts-${{ steps.meta.outputs.tag }}
+          base: develop
+          delete-branch: true
+          add-paths: |
+            packages/contracts/src/contracts/**
+            packages/contracts/README.md
+            .changeset/contracts-sync-*.md
+          commit-message: "chore(contracts): sync ABIs from oak-network/contracts ${{ steps.meta.outputs.tag }}"
+          title: "[Contracts Sync] ${{ steps.meta.outputs.tag }}"
+          labels: contracts-sync
+          body-path: ${{ runner.temp }}/pr-body.md
+
+  on-failure:
+    needs: sync
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update contracts-sync issue
+        uses: actions/github-script@60a0d83039c74a4aee543508d2ffcb1c3799cdea # v7.0.1
+        env:
+          TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        with:
+          script: |
+            // TAG may be a raw, unvalidated dispatch payload here (the sync job
+            // can fail at validation), so sanitize before using it in the issue.
+            const tag = (process.env.TAG || '').replace(/[^\w.\-]/g, '').slice(0, 64) || 'unknown';
+            const runUrl = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
+            const title = `Contracts sync failed for ${tag}`;
+            const body = [
+              `The Contracts Sync workflow failed for \`${tag}\`.`,
+              '',
+              `**Run:** ${runUrl}`,
+              '',
+              'Common causes: a mapped contract was renamed/removed upstream (update',
+              '`packages/contracts/src/scripts/contract-map.ts`), a bundle checksum mismatch',
+              '(investigate before overriding: the release asset may have been re-uploaded),',
+              'or an expired token. Re-run via workflow_dispatch with the tag once fixed.',
+            ].join('\n');
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              labels: 'contracts-sync',
+              state: 'open',
+              per_page: 10,
+            });
+            const match = existing.data.find(i => !i.pull_request && i.title === title);
+            if (match) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: match.number,
+                body: `Failed again: ${runUrl}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['contracts-sync'],
+              });
+            }

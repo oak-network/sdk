@@ -49,8 +49,11 @@
     }
   },
   "scripts": {
+    "abis:check": "tsx src/scripts/cli.ts check",
+    "abis:generate": "tsx src/scripts/cli.ts generate",
     "build": "tsup",
     "prepublishOnly": "pnpm run build",
+    "readme:update": "tsx src/scripts/cli.ts readme",
     "test": "jest --coverage",
     "test:unit": "jest --testPathPatterns='__tests__/unit' --coverage",
     "test:integration": "jest --testPathPatterns='__tests__/integration' --coverage --coverageThreshold='{}'",
@@ -67,6 +70,7 @@
     "ts-jest": "^29.4.6",
     "ts-node": "^10.9.2",
     "tsup": "^8.5.1",
+    "tsx": "^4.20.0",
     "typescript": "^5.5.4"
   },
   "author": "oaknetwork",
